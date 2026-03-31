@@ -1,0 +1,53 @@
+/* Import Inter font (Elastic brand typography) */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Mono:wght@400;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    /* Elastic Brand: Developer Blue background with white text */
+    @apply bg-developer-blue text-white font-sans;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-bold;
+  }
+
+  code {
+    @apply font-mono;
+  }
+}
+
+@layer components {
+  /* Elastic Brand: Primary button - Elastic Blue with white text */
+  .btn-primary {
+    @apply bg-elastic-blue text-white px-6 py-3 rounded-lg font-semibold hover:bg-elastic-blue/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm;
+  }
+
+  /* Elastic Brand: Secondary button - White with Elastic Blue border */
+  .btn-secondary {
+    @apply bg-white text-elastic-blue border-2 border-elastic-blue px-6 py-3 rounded-lg font-semibold hover:bg-light-grey transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+
+  /* Elastic Brand: Card with white background and Developer Blue outline (for readable content) */
+  .card {
+    @apply bg-white text-dark-ink rounded-lg p-6 border-2 border-developer-blue hover:border-light-teal transition-colors shadow-sm;
+  }
+
+  /* Elastic Brand: Alternative card with Light Grey background */
+  .card-light {
+    @apply bg-light-grey text-dark-ink rounded-lg p-6 border-2 border-developer-blue hover:border-light-teal transition-colors shadow-sm;
+  }
+
+  /* Elastic Brand: Dark card variant (white background) - same as .card for consistency */
+  .card-dark {
+    @apply bg-white text-dark-ink rounded-lg p-6 border-2 border-developer-blue hover:border-light-teal transition-colors shadow-sm;
+  }
+
+  /* Elastic Brand: Accent line (Light Teal) */
+  .accent-line {
+    @apply h-1 w-20 bg-light-teal rounded-full;
+  }
+}
