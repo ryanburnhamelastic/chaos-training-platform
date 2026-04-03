@@ -392,31 +392,38 @@ class ExerciseValidator:
             )
 
     async def check_index_count_controlled(
-        self, pattern: str, max_indices: int
+        self, pattern: str, max_count: int = 20, max_indices: int = None
     ) -> ValidationCheck:
         """
         Check if index count is within reasonable limits.
 
         Args:
             pattern: Index pattern (e.g., "logs-*")
-            max_indices: Maximum expected indices
+            max_count: Maximum expected indices (preferred parameter name)
+            max_indices: Alias for max_count (legacy parameter name)
 
         Returns:
             Validation check result
         """
+        # Support both parameter names for backward compatibility.
+        limit = max_count if max_indices is None else max_indices
         try:
             indices = self.es.cat.indices(index=pattern, format="json")
             count = len(indices)
-            passed = count <= max_indices
+            passed = count <= limit
 
             return ValidationCheck(
                 name="Index Count",
-                description=f"Should have <= {max_indices} indices",
+                description=f"Should have <= {limit} indices matching {pattern}",
                 passed=passed,
                 actual_value=str(count),
-                expected_value=f"<= {max_indices}",
-                severity="warning",
-                hint=None if passed else f"Too many indices ({count}). Check ILM rollover conditions.",
+                expected_value=f"<= {limit}",
+                severity="critical",
+                hint=None if passed else (
+                    f"Too many indices ({count}) matching '{pattern}'. "
+                    "Update the ILM policy to add max_size and max_docs rollover "
+                    "conditions, then delete old tiny indices."
+                ),
             )
         except Exception as e:
             logger.error("index_count_check_failed", error=str(e))
@@ -424,7 +431,195 @@ class ExerciseValidator:
                 name="Index Count",
                 description="Failed to check index count",
                 passed=False,
-                severity="warning",
+                severity="critical",
+            )
+
+    async def check_shard_count_per_node(
+        self, max_shards: int = 200
+    ) -> ValidationCheck:
+        """
+        Check that no node holds more than max_shards active shards.
+
+        Args:
+            max_shards: Maximum shards permitted on a single node
+
+        Returns:
+            Validation check result
+        """
+        try:
+            nodes = self.es.cat.nodes(format="json", h="name,shards")
+            if not nodes:
+                return ValidationCheck(
+                    name="Shard Count Per Node",
+                    description="No nodes found",
+                    passed=False,
+                    severity="critical",
+                )
+
+            max_found = 0
+            busiest_node = ""
+            for node in nodes:
+                count = int(node.get("shards") or 0)
+                if count > max_found:
+                    max_found = count
+                    busiest_node = node.get("name", "unknown")
+
+            passed = max_found <= max_shards
+
+            return ValidationCheck(
+                name="Shard Count Per Node",
+                description=f"No node should have more than {max_shards} shards",
+                passed=passed,
+                actual_value=f"{max_found} shards on {busiest_node}",
+                expected_value=f"<= {max_shards} per node",
+                severity="critical",
+                hint=None if passed else (
+                    f"Node '{busiest_node}' has {max_found} shards (limit {max_shards}). "
+                    "Delete ephemeral or unused indices, add ILM delete phases, or increase "
+                    "cluster.max_shards_per_node to make the limit explicit."
+                ),
+            )
+        except Exception as e:
+            logger.error("shard_count_per_node_check_failed", error=str(e))
+            return ValidationCheck(
+                name="Shard Count Per Node",
+                description="Failed to check per-node shard counts",
+                passed=False,
+                severity="critical",
+            )
+
+    async def check_tenant_priority_configured(
+        self,
+        low_priority_index: str,
+        high_priority_index: str,
+    ) -> ValidationCheck:
+        """
+        Check that high_priority_index has a higher index.priority than low_priority_index.
+
+        Args:
+            low_priority_index: Index that should have the lower priority (e.g. tenant-a)
+            high_priority_index: Index that should have the higher priority (e.g. tenant-b)
+
+        Returns:
+            Validation check result
+        """
+        try:
+            settings = self.es.indices.get_settings(
+                index=f"{low_priority_index},{high_priority_index}"
+            )
+
+            def _priority(index_name: str) -> int:
+                raw = (
+                    settings.get(index_name, {})
+                    .get("settings", {})
+                    .get("index", {})
+                    .get("priority")
+                )
+                if raw is None:
+                    return 0
+                return int(raw)
+
+            low_prio = _priority(low_priority_index)
+            high_prio = _priority(high_priority_index)
+            passed = high_prio > low_prio
+
+            return ValidationCheck(
+                name="Tenant Priority",
+                description=(
+                    f"{high_priority_index} should have higher index.priority "
+                    f"than {low_priority_index}"
+                ),
+                passed=passed,
+                actual_value=(
+                    f"{high_priority_index}={high_prio}, "
+                    f"{low_priority_index}={low_prio}"
+                ),
+                expected_value=f"{high_priority_index} priority > {low_priority_index} priority",
+                severity="critical",
+                hint=None if passed else (
+                    f"Set a higher index.priority on {high_priority_index} than on "
+                    f"{low_priority_index}. Example:\n"
+                    f"PUT /{high_priority_index}/_settings {{\"index\":{{\"priority\":100}}}}\n"
+                    f"PUT /{low_priority_index}/_settings {{\"index\":{{\"priority\":10}}}}"
+                ),
+            )
+        except Exception as e:
+            logger.error("tenant_priority_check_failed", error=str(e))
+            return ValidationCheck(
+                name="Tenant Priority",
+                description="Failed to check tenant index priorities",
+                passed=False,
+                severity="critical",
+            )
+
+    async def check_shard_allocation_per_index(
+        self, index_name: str, max_shards_per_node: int = 2
+    ) -> ValidationCheck:
+        """
+        Check that index.routing.allocation.total_shards_per_node is set and
+        is <= max_shards_per_node on the given index.
+
+        Args:
+            index_name: Index to inspect
+            max_shards_per_node: Acceptable upper bound for the setting
+
+        Returns:
+            Validation check result
+        """
+        try:
+            settings = self.es.indices.get_settings(index=index_name)
+            raw = (
+                settings.get(index_name, {})
+                .get("settings", {})
+                .get("index", {})
+                .get("routing", {})
+                .get("allocation", {})
+                .get("total_shards_per_node")
+            )
+
+            if raw is None:
+                return ValidationCheck(
+                    name="Shard Allocation Per Index",
+                    description=(
+                        f"{index_name} should have "
+                        f"index.routing.allocation.total_shards_per_node <= {max_shards_per_node}"
+                    ),
+                    passed=False,
+                    actual_value="not set",
+                    expected_value=f"<= {max_shards_per_node}",
+                    severity="critical",
+                    hint=(
+                        f"Set the shard placement limit on {index_name}:\n"
+                        f"PUT /{index_name}/_settings\n"
+                        f"{{\"index\":{{\"routing.allocation.total_shards_per_node\":"
+                        f"{max_shards_per_node}}}}}"
+                    ),
+                )
+
+            actual = int(raw)
+            passed = 0 < actual <= max_shards_per_node
+
+            return ValidationCheck(
+                name="Shard Allocation Per Index",
+                description=(
+                    f"{index_name} should have total_shards_per_node <= {max_shards_per_node}"
+                ),
+                passed=passed,
+                actual_value=str(actual),
+                expected_value=f"1–{max_shards_per_node}",
+                severity="critical",
+                hint=None if passed else (
+                    f"Reduce total_shards_per_node on {index_name} to {max_shards_per_node} "
+                    f"or fewer to prevent shard concentration on a single node."
+                ),
+            )
+        except Exception as e:
+            logger.error("shard_allocation_per_index_check_failed", error=str(e))
+            return ValidationCheck(
+                name="Shard Allocation Per Index",
+                description="Failed to check shard allocation setting",
+                passed=False,
+                severity="critical",
             )
 
     async def check_has_dedicated_masters(self) -> ValidationCheck:
@@ -518,30 +713,37 @@ class ExerciseValidator:
             )
 
     async def check_pending_tasks(
-        self, max_pending: int = 10
+        self, max_pending: int = 10, max_tasks: int = None
     ) -> ValidationCheck:
         """
         Check cluster pending task count.
 
         Args:
-            max_pending: Maximum acceptable pending tasks
+            max_pending: Maximum acceptable pending tasks (legacy name)
+            max_tasks: Maximum acceptable pending tasks (preferred name; overrides max_pending)
 
         Returns:
             Validation check result
         """
+        limit = max_tasks if max_tasks is not None else max_pending
         try:
             pending = self.es.cluster.pending_tasks()
             task_count = len(pending.get("tasks", []))
-            passed = task_count <= max_pending
+            passed = task_count <= limit
 
             return ValidationCheck(
                 name="Pending Tasks",
-                description=f"Should have <= {max_pending} pending tasks",
+                description=f"Should have <= {limit} pending cluster tasks",
                 passed=passed,
                 actual_value=str(task_count),
-                expected_value=f"<= {max_pending}",
-                severity="warning",
-                hint=None if passed else "High pending tasks indicate master contention",
+                expected_value=f"<= {limit}",
+                severity="critical",
+                hint=None if passed else (
+                    f"Master task queue has {task_count} pending tasks (limit {limit}). "
+                    "This indicates master node contention — commonly caused by rapid "
+                    "index creation/deletion churn. "
+                    "Run: DELETE /temp-* to remove ephemeral indices, then recheck."
+                ),
             )
         except Exception as e:
             logger.error("pending_tasks_check_failed", error=str(e))
@@ -549,40 +751,46 @@ class ExerciseValidator:
                 name="Pending Tasks",
                 description="Failed to check pending tasks",
                 passed=False,
-                severity="warning",
+                severity="critical",
             )
 
     async def check_node_memory(
-        self, min_ram_gb: int = 8
+        self, min_ram_gb: int = 8, min_gb: int = None
     ) -> ValidationCheck:
         """
         Check if nodes have sufficient memory.
 
         Args:
-            min_ram_gb: Minimum RAM in GB
+            min_ram_gb: Minimum RAM in GB (legacy parameter name)
+            min_gb: Minimum RAM in GB (preferred parameter name; overrides min_ram_gb)
 
         Returns:
             Validation check result
         """
+        limit = min_gb if min_gb is not None else min_ram_gb
         try:
             node_stats = self.es.nodes.stats(metric="os")
 
-            min_node_ram = float('inf')
+            min_node_ram = float("inf")
             for node_id, stats in node_stats["nodes"].items():
                 ram_bytes = stats["os"]["mem"]["total_in_bytes"]
-                ram_gb = ram_bytes / (1024**3)
+                ram_gb = ram_bytes / (1024 ** 3)
                 min_node_ram = min(min_node_ram, ram_gb)
 
-            passed = min_node_ram >= min_ram_gb
+            passed = min_node_ram >= limit
 
             return ValidationCheck(
                 name="Node Memory",
-                description=f"Nodes should have >= {min_ram_gb}GB RAM",
+                description=f"All nodes should have >= {limit} GB RAM",
                 passed=passed,
-                actual_value=f"{min_node_ram:.1f}GB",
-                expected_value=f">= {min_ram_gb}GB",
+                actual_value=f"{min_node_ram:.1f} GB (smallest node)",
+                expected_value=f">= {limit} GB",
                 severity="critical",
-                hint=None if passed else f"Scale up nodes to {min_ram_gb}GB+ RAM",
+                hint=None if passed else (
+                    f"Smallest node has {min_node_ram:.1f} GB RAM (need {limit} GB). "
+                    f"Scale up nodes to {limit} GB+ so the 50/50 heap-to-page-cache split "
+                    "gives enough page cache for the HNSW vector graph."
+                ),
             )
         except Exception as e:
             logger.error("node_memory_check_failed", error=str(e))
@@ -595,7 +803,11 @@ class ExerciseValidator:
 
     async def check_heap_configuration(self) -> ValidationCheck:
         """
-        Check if heap is properly configured (~50% of RAM).
+        Check if heap is properly configured (<=50% of RAM).
+
+        Elasticsearch must leave at least 50% of node RAM free for the OS page
+        cache, which is critical for HNSW vector graph performance (and Lucene
+        I/O generally). Heap above 50% of RAM starves the page cache.
 
         Returns:
             Validation check result
@@ -603,26 +815,39 @@ class ExerciseValidator:
         try:
             node_stats = self.es.nodes.stats(metric="jvm,os")
 
+            worst_pct = 0.0
+            worst_node = ""
+            total_ram_gb = 0.0
+            heap_gb = 0.0
+
             for node_id, stats in node_stats["nodes"].items():
                 ram_bytes = stats["os"]["mem"]["total_in_bytes"]
                 heap_bytes = stats["jvm"]["mem"]["heap_max_in_bytes"]
+                pct = (heap_bytes / ram_bytes) * 100 if ram_bytes else 0
+                if pct > worst_pct:
+                    worst_pct = pct
+                    worst_node = stats.get("name", node_id)
+                    total_ram_gb = ram_bytes / (1024 ** 3)
+                    heap_gb = heap_bytes / (1024 ** 3)
 
-                ram_gb = ram_bytes / (1024**3)
-                heap_gb = heap_bytes / (1024**3)
-                heap_percent = (heap_bytes / ram_bytes) * 100
+            # Heap must be <= 50% of total RAM.
+            passed = worst_pct <= 50.0
 
-                # Heap should be 40-60% of RAM
-                passed = 40 <= heap_percent <= 60
-
-                return ValidationCheck(
-                    name="Heap Configuration",
-                    description="Heap should be ~50% of total RAM",
-                    passed=passed,
-                    actual_value=f"{heap_gb:.1f}GB ({heap_percent:.0f}% of RAM)",
-                    expected_value=f"~50% of {ram_gb:.0f}GB RAM",
-                    severity="warning",
-                    hint=None if passed else f"Set heap to ~{ram_gb/2:.0f}GB (50% of RAM)",
-                )
+            return ValidationCheck(
+                name="Heap Configuration",
+                description="JVM heap must be <= 50% of total node RAM",
+                passed=passed,
+                actual_value=f"{heap_gb:.1f} GB ({worst_pct:.0f}% of RAM) on {worst_node}",
+                expected_value=f"<= 50% of {total_ram_gb:.0f} GB RAM",
+                severity="critical",
+                hint=None if passed else (
+                    f"Node '{worst_node}' has heap at {worst_pct:.0f}% of RAM "
+                    f"(need <= 50%). "
+                    f"Target heap: {total_ram_gb/2:.0f} GB. "
+                    "On Elastic Cloud, scale the node to a larger instance size — "
+                    "heap is automatically set to 50% of instance RAM."
+                ),
+            )
 
             return ValidationCheck(
                 name="Heap Configuration",

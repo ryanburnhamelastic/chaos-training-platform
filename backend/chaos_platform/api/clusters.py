@@ -21,7 +21,7 @@ def get_exercise_engine() -> ExerciseEngine:
     return ExerciseEngine(cloud_manager, state_manager)
 
 
-@router.get("/")
+@router.get("")
 async def list_clusters():
     """List all active clusters for the current user."""
     logger.info("list_clusters")

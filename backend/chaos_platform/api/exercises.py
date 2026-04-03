@@ -1,6 +1,6 @@
 """Exercise-related API endpoints."""
 
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from typing import List
 import structlog
 
@@ -21,22 +21,22 @@ def get_exercise_engine() -> ExerciseEngine:
     return ExerciseEngine(cloud_manager, state_manager)
 
 
-@router.get("/", response_model=List[Exercise])
+@router.get("", response_model=List[Exercise])
 async def list_exercises():
     """List all available exercises."""
     # TODO: Load from database or exercise catalog
     exercises = [
         Exercise(
             id="ex01_shard_hotspot",
-            title="The Unbalanced Cluster",
-            description="Your e-commerce cluster is slow despite having multiple nodes. One node is maxed out while others sit idle.",
+            title="The Overloaded Log Node",
+            description="Your 6-node, 3-zone logging cluster is saturating one node while the other five sit idle. Logs are backing up and alerts are firing late.",
             difficulty="beginner",
             estimated_duration_minutes=30,
             learning_objectives=[
-                "Diagnose performance bottlenecks in distributed systems",
-                "Use Elasticsearch diagnostic APIs effectively",
-                "Understand data distribution patterns",
-                "Apply corrective actions to rebalance workload",
+                "Understand why write-heavy workloads hotspot on single-shard indices",
+                "Diagnose primary shard concentration using cat APIs",
+                "Learn that shard count is immutable after index creation",
+                "Migrate data to a correctly-sharded index using _reindex",
             ],
         ),
         Exercise(
@@ -104,15 +104,15 @@ async def get_exercise(exercise_id: str):
     exercises = {
         "ex01_shard_hotspot": Exercise(
             id="ex01_shard_hotspot",
-            title="The Unbalanced Cluster",
-            description="Your e-commerce cluster is slow despite having multiple nodes. One node is maxed out while others sit idle.",
+            title="The Overloaded Log Node",
+            description="Your 6-node, 3-zone logging cluster is saturating one node while the other five sit idle. Logs are backing up and alerts are firing late.",
             difficulty="beginner",
             estimated_duration_minutes=30,
             learning_objectives=[
-                "Diagnose performance bottlenecks in distributed systems",
-                "Use Elasticsearch diagnostic APIs effectively",
-                "Understand data distribution patterns",
-                "Apply corrective actions to rebalance workload",
+                "Understand why write-heavy workloads hotspot on single-shard indices",
+                "Diagnose primary shard concentration using cat APIs",
+                "Learn that shard count is immutable after index creation",
+                "Migrate data to a correctly-sharded index using _reindex",
             ],
         ),
         "ex02_ilm_explosion": Exercise(
@@ -176,18 +176,18 @@ async def get_exercise(exercise_id: str):
 
 
 @router.get("/{exercise_id}/instructions")
-async def get_exercise_instructions(
-    exercise_id: str,
-    engine: ExerciseEngine = Depends(get_exercise_engine)
-):
+async def get_exercise_instructions(exercise_id: str):
     """Get detailed exercise instructions in Markdown format."""
     logger.info("get_exercise_instructions", exercise_id=exercise_id)
 
+    from chaos_platform.core.exercise_engine import EXERCISE_REGISTRY
+    if exercise_id not in EXERCISE_REGISTRY:
+        raise HTTPException(status_code=404, detail="Exercise not found")
     try:
-        instructions = engine.get_instructions(exercise_id)
+        instructions = EXERCISE_REGISTRY[exercise_id].get_instructions()
         return {"instructions": instructions}
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/{exercise_id}/start")
@@ -216,17 +216,73 @@ async def start_exercise(
         raise HTTPException(status_code=500, detail=f"Failed to start exercise: {str(e)}")
 
 
-@router.get("/{exercise_id}/status")
-async def get_exercise_status(
+@router.post("/{exercise_id}/setup")
+async def setup_exercise(
     exercise_id: str,
+    background_tasks: BackgroundTasks,
     engine: ExerciseEngine = Depends(get_exercise_engine)
 ):
+    """
+    Inject chaos into a ready cluster: create the broken index and load data.
+
+    Returns immediately; the actual setup runs in the background.
+    Poll GET /{exercise_id}/status and watch cluster.setup_status change from
+    'setting_up' → 'ready'.
+    """
+    logger.info("setup_exercise", exercise_id=exercise_id)
+
+    try:
+        state_manager = get_state_manager()
+        cluster = state_manager.get_cluster_by_exercise(exercise_id)
+
+        if not cluster:
+            raise HTTPException(status_code=404, detail="No active cluster found for this exercise")
+        if cluster["status"] != "ready":
+            raise HTTPException(status_code=409, detail=f"Cluster not ready: {cluster['status']}")
+        if cluster.get("setup_status") == "setting_up":
+            return {"status": "setting_up", "cluster_id": cluster["id"], "message": "Setup already in progress"}
+        if cluster.get("setup_status") == "ready":
+            return {"status": "ready", "cluster_id": cluster["id"], "message": "Chaos already injected"}
+
+        cluster_id = cluster["id"]
+
+        async def run_setup():
+            try:
+                await engine.setup_exercise(exercise_id, cluster_id)
+            except Exception as e:
+                logger.error("background_setup_failed", exercise_id=exercise_id, error=str(e))
+
+        background_tasks.add_task(run_setup)
+
+        # Mark as setting_up immediately so frontend knows it started
+        state_manager.update_cluster_setup_status(cluster_id, "setting_up")
+
+        return {"status": "setting_up", "cluster_id": cluster_id, "message": "Chaos injection started"}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("setup_exercise_failed", exercise_id=exercise_id, error=str(e))
+        raise HTTPException(status_code=500, detail=f"Failed to start setup: {str(e)}")
+
+
+@router.get("/{exercise_id}/status")
+async def get_exercise_status(exercise_id: str):
     """Get current status of a running exercise."""
     logger.info("get_exercise_status", exercise_id=exercise_id)
 
     try:
-        status = await engine.get_exercise_status(exercise_id)
-        return status
+        state_manager = get_state_manager()
+        cluster = state_manager.get_cluster_by_exercise(exercise_id)
+        progress = state_manager.get_exercise_progress(exercise_id)
+        attempts = state_manager.get_validation_attempts(exercise_id)
+        return {
+            "exercise_id": exercise_id,
+            "progress": progress,
+            "cluster": cluster,
+            "validation_attempts": len(attempts),
+            "latest_attempt": attempts[0] if attempts else None,
+        }
     except Exception as e:
         logger.error("get_status_failed", exercise_id=exercise_id, error=str(e))
         raise HTTPException(status_code=500, detail=str(e))

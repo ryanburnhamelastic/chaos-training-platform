@@ -12,7 +12,7 @@ class Cluster(BaseModel):
     deployment_id: str = Field(..., description="Elastic Cloud deployment ID")
     exercise_id: str = Field(..., description="Associated exercise ID")
     region: str = Field(..., description="Cloud region")
-    status: Literal["creating", "ready", "deleting", "deleted"]
+    status: Literal["creating", "ready", "deleting", "deleted", "failed"]
     es_url: Optional[str] = None
     kibana_url: Optional[str] = None
     username: Optional[str] = None

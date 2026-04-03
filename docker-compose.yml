@@ -5,6 +5,8 @@ services:
       - "8000:8000"
     environment:
       - PYTHONUNBUFFERED=1
+    volumes:
+      - chaos-db:/app/.chaos-platform
 
   frontend:
     build: ./frontend
@@ -14,3 +16,6 @@ services:
       - VITE_API_URL=http://backend:8000
     depends_on:
       - backend
+
+volumes:
+  chaos-db:

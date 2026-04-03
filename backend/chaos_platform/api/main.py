@@ -10,6 +10,7 @@ app = FastAPI(
     title="Chaos Training Platform API",
     description="REST API for Elastic chaos engineering training exercises",
     version="0.1.0",
+    redirect_slashes=False,
 )
 
 # CORS middleware for React frontend

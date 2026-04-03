@@ -9,6 +9,11 @@ from chaos_platform.core.cluster_manager import (
     ElasticCloudManager,
     DeploymentConfig,
 )
+from chaos_platform.core.continuous_writer import (
+    ContinuousLogWriter,
+    register_writer,
+    stop_and_remove_writer,
+)
 from chaos_platform.utils.state import StateManager
 from chaos_platform.models.exercise import ValidationResult
 from chaos_platform.exercises.ex01_shard_hotspot import Exercise01ShardHotspot
@@ -71,9 +76,11 @@ class ExerciseEngine:
 
         exercise_class = EXERCISE_REGISTRY[exercise_id]
 
-        # Check if exercise already has active cluster
+        # Check if exercise already has active cluster (failed clusters are not active)
         existing_cluster = self.state_manager.get_cluster_by_exercise(exercise_id)
-        if existing_cluster and existing_cluster["deleted_at"] is None:
+        if (existing_cluster
+                and existing_cluster["deleted_at"] is None
+                and existing_cluster["status"] not in ("failed", "deleted")):
             logger.warning(
                 "exercise_already_active",
                 exercise_id=exercise_id,
@@ -117,7 +124,7 @@ class ExerciseEngine:
         self.state_manager.create_cluster(
             cluster_id=cluster_id,
             exercise_id=exercise_id,
-            deployment_id="",  # Will update after creation
+            deployment_id=None,  # Will update after creation
             region=cluster_config.region,
             hourly_rate=cost_estimate["hourly_rate"],
             estimated_cost=cost_estimate["estimated_total"],
@@ -140,25 +147,15 @@ class ExerciseEngine:
             self.state_manager.update_cluster_status(
                 cluster_id=cluster_id,
                 status="ready",
+                deployment_id=deployment_id,
                 es_url=credentials["elasticsearch_url"],
                 kibana_url=credentials["kibana_url"],
                 username=credentials["username"],
                 password=credentials["password"],
             )
 
-            # Create Elasticsearch client
-            es_client = Elasticsearch(
-                credentials["elasticsearch_url"],
-                basic_auth=(credentials["username"], credentials["password"]),
-                verify_certs=True,
-            )
-
-            # Run exercise setup (create index, load data)
-            logger.info("running_exercise_setup", exercise_id=exercise_id)
-            setup_result = await exercise_class.setup(es_client)
-
             logger.info(
-                "exercise_started_successfully",
+                "exercise_cluster_ready",
                 exercise_id=exercise_id,
                 cluster_id=cluster_id,
                 deployment_id=deployment_id,
@@ -170,7 +167,6 @@ class ExerciseEngine:
                 "deployment_id": deployment_id,
                 "credentials": credentials,
                 "cost_estimate": cost_estimate,
-                "setup_result": setup_result,
             }
 
         except Exception as e:
@@ -180,13 +176,69 @@ class ExerciseEngine:
                 cluster_id=cluster_id,
                 error=str(e),
             )
+            try:
+                self.state_manager.update_cluster_status(
+                    cluster_id=cluster_id,
+                    status="failed",
+                )
+            except Exception as db_err:
+                logger.error("failed_to_update_cluster_status", error=str(db_err))
 
-            # Update cluster status to failed
-            self.state_manager.update_cluster_status(
-                cluster_id=cluster_id,
-                status="failed",
+            raise
+
+    async def setup_exercise(self, exercise_id: str, cluster_id: str) -> Dict[str, Any]:
+        """
+        Run exercise chaos setup on a ready cluster: create index, load data.
+
+        This is called separately from start_exercise so the UI can show
+        a 'Break It' button after the cluster is ready.
+        """
+        if exercise_id not in EXERCISE_REGISTRY:
+            raise ValueError(f"Unknown exercise: {exercise_id}")
+
+        exercise_class = EXERCISE_REGISTRY[exercise_id]
+
+        cluster = self.state_manager.get_cluster(cluster_id)
+        if not cluster:
+            raise ValueError(f"Cluster not found: {cluster_id}")
+        if cluster["status"] != "ready":
+            raise ValueError(f"Cluster not ready: {cluster['status']}")
+
+        self.state_manager.update_cluster_setup_status(cluster_id, "setting_up")
+
+        try:
+            es_client = Elasticsearch(
+                cluster["es_url"],
+                basic_auth=(cluster["username"], cluster["password"]),
+                verify_certs=True,
             )
 
+            logger.info("running_exercise_setup", exercise_id=exercise_id, cluster_id=cluster_id)
+            setup_result = await exercise_class.setup(es_client)
+
+            self.state_manager.update_cluster_setup_status(cluster_id, "ready")
+            logger.info("exercise_setup_complete", exercise_id=exercise_id, cluster_id=cluster_id)
+
+            # Start continuous writer if the exercise defines a write target
+            write_index = getattr(exercise_class, "INDEX_NAME", None)
+            write_rate = getattr(exercise_class, "CONTINUOUS_WRITE_RATE", 0)
+            write_workers = getattr(exercise_class, "CONTINUOUS_WRITE_WORKERS", 4)
+            if write_index and write_rate > 0:
+                writer = ContinuousLogWriter(
+                    es_client=es_client,
+                    index=write_index,
+                    rate_per_second=write_rate,
+                    num_workers=write_workers,
+                    cluster_id=cluster_id,
+                )
+                register_writer(cluster_id, writer)
+                writer.start()
+
+            return setup_result
+
+        except Exception as e:
+            logger.error("exercise_setup_failed", exercise_id=exercise_id, error=str(e))
+            self.state_manager.update_cluster_setup_status(cluster_id, "failed")
             raise
 
     async def validate_exercise(
@@ -308,6 +360,9 @@ class ExerciseEngine:
         if cluster["deleted_at"] is not None:
             logger.warning("cluster_already_deleted", cluster_id=cluster_id)
             return
+
+        # Stop continuous writer if running
+        await stop_and_remove_writer(cluster_id)
 
         # Delete deployment
         if cluster["deployment_id"]:

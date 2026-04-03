@@ -1,176 +1,109 @@
 # Implementation Status
 
-## Phase 1: Foundation ✅ COMPLETE (Days 1-3)
+All 5 exercises are complete and production-ready. The platform is fully functional end-to-end.
 
-### Backend Setup ✅
-- [x] Project structure created
-- [x] `pyproject.toml` with FastAPI, elasticsearch, esrally dependencies
-- [x] Backend Makefile with dev commands
-- [x] FastAPI server (`api/main.py`) with CORS
-- [x] REST API endpoints skeleton:
-  - `GET /api/health` - Health check
-  - `GET /api/exercises` - List exercises (returns 3 hardcoded exercises)
-  - `POST /api/exercises/:id/start` - Start exercise (TODO)
-  - `GET /api/exercises/:id/status` - Get status (TODO)
-  - `POST /api/exercises/:id/validate` - Validate solution (TODO)
-  - `GET /api/clusters` - List clusters (TODO)
-  - `DELETE /api/clusters/:id` - Delete cluster (TODO)
-  - `GET /api/cost/summary` - Cost summary (TODO)
+## Status: ✅ Complete
 
-- [x] Pydantic models:
-  - `Exercise` - Exercise definition
-  - `ExerciseStatus` - Current status
-  - `ValidationCheck` & `ValidationResult` - Validation results
-  - `Cluster` & `ClusterConfig` - Cluster info
-  - `CostEstimate` - Cost estimation
+---
 
-### Frontend Setup ✅
-- [x] Vite + React 19 + TypeScript + Tailwind CSS
-- [x] React Router 7 for navigation
-- [x] Tailwind configured with Electric Teal & Deep Navy colors
-- [x] Pages:
-  - `Home.tsx` - Landing page with welcome and "How It Works"
-  - `ExerciseList.tsx` - Exercise catalog (fetches from API)
-  - `ExerciseView.tsx` - Individual exercise page with start/validate buttons
+## Core Infrastructure ✅
 
-- [x] Components:
-  - `ExerciseCard.tsx` - Exercise preview card with difficulty badge
-  - `ClusterStatus.tsx` - Cluster connection info display
-  - `ValidationResult.tsx` - Validation results with pass/fail checks
+| Component | Status | Notes |
+|-----------|--------|-------|
+| FastAPI backend | ✅ | Port 8000, CORS, lifespan |
+| React frontend | ✅ | Port 3000, Vite + Tailwind |
+| SQLite state | ✅ | Clusters, progress, validation attempts |
+| Elastic Cloud API client | ✅ | Create/delete/status via EC REST API v1 |
+| Two-phase exercise flow | ✅ | Provision → Inject separately |
+| Background write load | ✅ | ContinuousLogWriter, per-cluster registry |
+| Bulk data generation | ✅ | Faker, asyncio.to_thread, parallel workers |
+| Automated validation | ✅ | Per-exercise checks with severity levels |
+| Progressive hints | ✅ | Attempt-gated, 5 levels per exercise |
+| Cost estimation | ✅ | Pre-creation estimate shown in UI |
+| Cluster auto-cleanup | ✅ | Stop writers + delete EC deployment |
 
-- [x] API client (`api/client.ts`) - Axios-based client for all endpoints
-- [x] TypeScript types matching backend Pydantic models
+---
 
-### Configuration ✅
-- [x] Root Makefile - `make setup`, `make start`, `make stop`
-- [x] `.env.example` - Configuration template
-- [x] `setup.sh` - One-command setup script
-- [x] `.gitignore` - Python, Node, IDE files excluded
-- [x] `README.md` - Comprehensive quick start guide
+## Exercises ✅
 
-### Project Structure ✅
-```
-chaos-training-platform/
-├── README.md                     ✅ Comprehensive guide
-├── Makefile                      ✅ Setup and run commands
-├── .env.example                  ✅ Config template
-├── .gitignore                    ✅ Exclusions
-│
-├── backend/                      ✅ Python FastAPI backend
-│   ├── pyproject.toml            ✅ Dependencies
-│   ├── Makefile                  ✅ Backend commands
-│   ├── chaos_platform/
-│   │   ├── api/                  ✅ REST endpoints
-│   │   │   ├── main.py           ✅ FastAPI app
-│   │   │   ├── exercises.py      ✅ Exercise endpoints
-│   │   │   └── clusters.py       ✅ Cluster endpoints
-│   │   ├── core/                 📝 TODO: Business logic
-│   │   │   ├── cluster_manager.py    ⏳ Next: Elastic Cloud API
-│   │   │   ├── exercise_engine.py    ⏳ Next: Exercise orchestration
-│   │   │   ├── data_generator.py     ⏳ Next: Data generation
-│   │   │   ├── validator.py          ⏳ Next: Validation logic
-│   │   │   └── safety.py              ⏳ Next: Cost control
-│   │   ├── exercises/            📝 TODO: Exercise implementations
-│   │   ├── models/               ✅ Pydantic models
-│   │   │   ├── exercise.py       ✅ Exercise models
-│   │   │   └── cluster.py        ✅ Cluster models
-│   │   └── utils/                📝 TODO: State, logging
-│   └── tests/                    📝 TODO: Tests
-│
-├── frontend/                     ✅ React TypeScript frontend
-│   ├── package.json              ✅ Dependencies
-│   ├── vite.config.ts            ✅ Vite config with proxy
-│   ├── tailwind.config.js        ✅ Tailwind with custom colors
-│   └── src/
-│       ├── main.tsx              ✅ Entry point
-│       ├── App.tsx               ✅ Routes
-│       ├── pages/                ✅ All 3 pages
-│       ├── components/           ✅ All 3 components
-│       ├── api/                  ✅ Backend client
-│       ├── types/                ✅ TypeScript types
-│       └── styles/               ✅ Tailwind CSS
-│
-├── docs/                         📝 TODO: Exercise guides
-├── scripts/
-│   └── setup.sh                  ✅ Setup script
-└── IMPLEMENTATION_STATUS.md      ✅ This file
-```
+### Exercise 1 — The Overloaded Log Node (Beginner)
+- **Cluster**: 3 nodes, 8 GB/node, 3 AZs
+- **Problem**: Single-shard log index; all writes funnel through one node
+- **Data**: 5M ECS log documents, 16 parallel bulk workers
+- **Continuous load**: 5,000 docs/sec, 8 workers
+- **Validation**: shard count (3–6), shard distribution, node utilization, cluster green
 
-## Next Steps (Phase 2: Exercise 1 - Days 4-6)
+### Exercise 2 — The Index Explosion (Intermediate)
+- **Cluster**: 3 nodes, 8 GB/node
+- **Problem**: ILM policy with only `max_age: 1h`; rolls over every hour → 500+ indices
+- **Data**: 3M log documents across 16 workers
+- **Continuous load**: 3,000 docs/sec, 6 workers
+- **Validation**: ILM has size condition, ILM has docs condition, index count ≤20, cluster green
 
-### Backend Core Logic
-1. [ ] `core/cluster_manager.py` - Elastic Cloud API integration
-   - Implement `create_stateful_deployment()`
-   - Implement `delete_deployment()`
-   - Implement `get_cluster_credentials()`
+### Exercise 3 — The Master Under Siege (Advanced)
+- **Cluster**: 3 nodes, 8 GB/node
+- **Problem**: Concurrent index churn (create/delete storm) + heavy write load → master contention
+- **Data**: 3M log documents + parallel index churn during setup
+- **Continuous load**: 4,000 docs/sec, 8 workers
+- **Validation**: pending tasks ≤5, shards/node ≤200, cluster green
 
-2. [ ] `core/data_generator.py` - Data generation
-   - Extend patterns from `elastic-tools/log-generator/log_generator.py`
-   - Implement bulk indexing with Faker
-   - Add progress tracking with tqdm
+### Exercise 4 — The Vector Search Meltdown (Advanced)
+- **Cluster**: 3 nodes, 8 GB/node
+- **Problem**: 1M+ 768-dim dense vector embeddings; HNSW graph blows heap, circuit breakers trip
+- **Data**: 1M vector documents (768-dim float embeddings), 8 workers
+- **Continuous load**: 500 docs/sec, 4 workers
+- **Validation**: heap ≤50%, circuit breakers enabled, cluster green
 
-3. [ ] `core/validator.py` - Validation framework
-   - Base validator class
-   - Elasticsearch health checks
-   - Shard distribution checks
+### Exercise 5 — The Noisy Neighbor (Advanced)
+- **Cluster**: 3 nodes, 8 GB/node
+- **Problem**: Tenant A monopolizes write throughput; Tenants B/C starved of resources
+- **Data**: 3M docs to tenant-a (14 workers), 200K each to tenant-b/c
+- **Continuous load**: 5,000 docs/sec to tenant-a, 12 workers
+- **Validation**: `total_shards_per_node` on tenant-a, `index.priority` on tenant-b/c
 
-4. [ ] `utils/state.py` - SQLite state management
-   - Database schema (sessions, clusters, progress)
-   - CRUD operations
-   - State queries
+---
 
-### Exercise 1 Implementation
-5. [ ] `exercises/ex01_shard_hotspot.py` - Single-Shard Hotspot
-   - Cluster config (2 nodes, 4GB each)
-   - Index with 1 shard (bottleneck)
-   - Data generation (1M docs)
-   - Validation checks (shard count, distribution)
+## API Endpoints ✅
 
-6. [ ] Update `api/exercises.py` to use real implementations
-   - Wire up exercise engine
-   - Implement start/validate/status endpoints
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/health` | Health check |
+| GET | `/api/exercises` | List all exercises |
+| GET | `/api/exercises/{id}` | Exercise detail |
+| POST | `/api/exercises/{id}/start` | Provision cluster |
+| POST | `/api/exercises/{id}/setup` | Inject chaos (background) |
+| GET | `/api/exercises/{id}/status` | Exercise + cluster status |
+| POST | `/api/exercises/{id}/validate` | Run validation checks |
+| GET | `/api/exercises/{id}/hints` | Get hint for attempt N |
+| GET | `/api/exercises/{id}/instructions` | Markdown instructions |
+| GET | `/api/clusters` | List clusters |
+| DELETE | `/api/clusters/{id}` | Delete cluster |
+| GET | `/api/cost/summary` | Cost summary |
+| GET | `/api/settings` | Read settings |
+| POST | `/api/settings` | Save EC API key |
+| DELETE | `/api/settings/reset` | Clear settings |
 
-### Frontend Enhancements
-7. [ ] Add loading states and error handling
-8. [ ] Add real-time status polling during cluster creation
-9. [ ] Add markdown rendering for exercise instructions
-10. [ ] Add cost estimation confirmation dialog
+---
 
-## Testing Plan
-- [ ] Backend unit tests (core logic)
-- [ ] Backend integration tests (with mock Elastic Cloud API)
-- [ ] Frontend component tests
-- [ ] End-to-end test: Complete Exercise 1 flow
+## Key Implementation Details
 
-## Can Run Now (with limitations)
-```bash
-# Setup
-make setup
-# (Edit .env with EC_API_KEY)
+### EC API v1 Schema Difference
+The CREATE response returns `resources` as a **list** of `{kind, credentials, ...}` objects.
+The GET response returns `resources` as a **dict** keyed by type (`elasticsearch`, `kibana`).
+Password is extracted from the CREATE response list — it is **only returned at creation time**.
 
-# Start platform
-make start
+### Cluster Sizing
+`aws-cpu-optimized-faster-warm-arm` template on `aws.es.datahot.c8gd` instances.
+Valid discrete sizes: 1024, 2048, 4096, 8192, 15360, 30720, 61440 MB.
+All exercises use 8192 MB (8 GB) per node × 3 nodes = 24 GB total.
+Dedicated masters disabled via `dedicated_masters_threshold: 6`.
 
-# Visit http://localhost:3000
-# - Home page works ✅
-# - Exercise list works ✅ (shows 3 hardcoded exercises)
-# - Exercise view page works ✅ (but Start button returns 501 Not Implemented)
-```
+### Two-Phase Flow
+`POST /start` provisions the EC deployment (async, ~5-10 min, polled by frontend).
+`POST /setup` runs chaos injection in a FastAPI `BackgroundTask` (returns immediately).
+Frontend polls `setup_status` field: `pending → setting_up → ready | failed`.
 
-## Estimated Progress
-- **Phase 1 (Foundation)**: 100% ✅
-- **Phase 2 (Exercise 1)**: 0% 📝
-- **Phase 3 (Exercise 2)**: 0% 📝
-- **Phase 4 (Exercise 3)**: 0% 📝
-- **Phase 5 (Polish)**: 0% 📝
-
-**Overall MVP**: ~20% complete
-
-## Time Investment
-- Phase 1: ~4-6 hours (DONE)
-- Phase 2: ~8-12 hours (estimated)
-- Phase 3: ~6-8 hours (estimated)
-- Phase 4: ~6-8 hours (estimated)
-- Phase 5: ~4-6 hours (estimated)
-
-**Total**: ~28-40 hours remaining for MVP
+### Background Write Load
+`ContinuousLogWriter` spawns N asyncio workers, each firing 1000-doc bulk batches via `asyncio.to_thread`.
+Writers are registered in a module-level dict keyed by `cluster_id`.
+`cleanup_exercise` stops all writers before deleting the EC deployment.

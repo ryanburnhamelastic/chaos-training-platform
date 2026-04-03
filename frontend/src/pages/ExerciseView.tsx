@@ -1,6 +1,9 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, createContext, useContext } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
+import rehypeRaw from 'rehype-raw'
+
+const InsidePreContext = createContext(false)
 import { Exercise, ExerciseStatus, ValidationResult as ValidationResultType } from '../types'
 import { api } from '../api/client'
 import ClusterStatus from '../components/ClusterStatus'
@@ -12,6 +15,7 @@ export default function ExerciseView() {
   const { exerciseId } = useParams<{ exerciseId: string }>()
   const [exercise, setExercise] = useState<Exercise | null>(null)
   const [status, setStatus] = useState<ExerciseStatus | null>(null)
+  const [setupStatus, setSetupStatus] = useState<string>('pending') // pending | setting_up | ready | failed
   const [instructions, setInstructions] = useState<string>('')
   const [validationResult, setValidationResult] = useState<ValidationResultType | null>(null)
   const [hint, setHint] = useState<string>('')
@@ -19,6 +23,7 @@ export default function ExerciseView() {
   const [loading, setLoading] = useState(true)
   const [loadingInstructions, setLoadingInstructions] = useState(true)
   const [starting, setStarting] = useState(false)
+  const [injecting, setInjecting] = useState(false)
   const [validating, setValidating] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [error, setError] = useState<string>('')
@@ -50,12 +55,27 @@ export default function ExerciseView() {
       try {
         const data = await api.getExerciseStatus(exerciseId)
         if (data.cluster?.status) {
+          const clusterSetupStatus = data.cluster.setup_status ?? 'pending'
+          setSetupStatus(clusterSetupStatus)
           setStatus(prev =>
             prev
               ? { ...prev, cluster_status: data.cluster.status, ...mapClusterToStatus(data.cluster) }
               : prev
           )
-          if (data.cluster.status === 'ready' || data.cluster.status === 'deleted') {
+
+          const clusterStatus = data.cluster.status
+          if (clusterStatus === 'failed') {
+            stopPolling()
+            setError('Cluster creation failed. Please try starting the exercise again.')
+            setStatus(null)
+            return
+          }
+
+          // Stop polling once cluster is ready AND setup is settled
+          if (clusterStatus === 'ready' && clusterSetupStatus !== 'setting_up') {
+            stopPolling()
+          }
+          if (clusterStatus === 'deleted') {
             stopPolling()
           }
         }
@@ -76,14 +96,18 @@ export default function ExerciseView() {
         ])
         setExercise(exerciseData)
 
-        if (statusData?.cluster && statusData.cluster.status !== 'deleted') {
+        const clusterStatus = statusData?.cluster?.status
+        if (statusData?.cluster && clusterStatus !== 'deleted' && clusterStatus !== 'failed') {
+          const clusterSetupStatus = statusData.cluster.setup_status ?? 'pending'
+          setSetupStatus(clusterSetupStatus)
           setStatus({
             exercise_id: exerciseId!,
             status: statusData.progress?.status ?? 'in_progress',
             validation_attempts: statusData.validation_attempts ?? 0,
             ...mapClusterToStatus(statusData.cluster),
           })
-          if (statusData.cluster.status === 'creating') {
+          // Keep polling if cluster still provisioning or setup is in progress
+          if (clusterStatus === 'creating' || clusterSetupStatus === 'setting_up') {
             startPolling()
           }
         }
@@ -118,6 +142,7 @@ export default function ExerciseView() {
     setError('')
     try {
       const data = await api.startExercise(exerciseId)
+      setSetupStatus('pending')
       setStatus({
         exercise_id: exerciseId,
         status: 'in_progress',
@@ -132,6 +157,22 @@ export default function ExerciseView() {
     } finally {
       setStarting(false)
     }
+  }
+
+  const handleInjectChaos = async () => {
+    if (!exerciseId) return
+    setInjecting(true)
+    setError('')
+    try {
+      await api.setupExercise(exerciseId)
+      setSetupStatus('setting_up')
+      startPolling() // poll until setup_status becomes 'ready'
+    } catch (err: any) {
+      setError(err.message ?? 'Failed to inject chaos')
+      setInjecting(false)
+      return
+    }
+    setInjecting(false)
   }
 
   const handleValidate = async () => {
@@ -167,6 +208,7 @@ export default function ExerciseView() {
     try {
       await api.stopExercise(exerciseId)
       setStatus(null)
+      setSetupStatus('pending')
       setValidationResult(null)
       setHint('')
       setHintAttempt(1)
@@ -201,6 +243,8 @@ export default function ExerciseView() {
 
   const isCreating = status?.cluster_status === 'creating'
   const isReady = status?.cluster_status === 'ready'
+  const chaosInjected = setupStatus === 'ready'
+  const chaosInProgress = setupStatus === 'setting_up'
 
   return (
     <div className="min-h-screen bg-developer-blue">
@@ -253,15 +297,15 @@ export default function ExerciseView() {
       <main className="p-8 max-w-6xl mx-auto">
         {/* Error banner */}
         {error && (
-          <div className="mb-6 p-4 bg-light-poppy/10 border-2 border-light-poppy rounded-lg flex items-start gap-3">
+          <div className="mb-6 p-4 bg-red-900/60 border-2 border-red-400 rounded-lg flex items-start gap-3">
             <span className="text-xl flex-shrink-0">⚠️</span>
             <div className="flex-grow">
-              <p className="font-bold text-dark-ink">Error</p>
-              <p className="text-ink">{error}</p>
+              <p className="font-bold text-red-200">Error</p>
+              <p className="text-red-100">{error}</p>
             </div>
             <button
               onClick={() => setError('')}
-              className="text-ink hover:text-dark-ink text-xl flex-shrink-0"
+              className="text-red-300 hover:text-white text-xl flex-shrink-0"
             >
               ✕
             </button>
@@ -288,6 +332,7 @@ export default function ExerciseView() {
           <h2 className="text-2xl font-bold mb-4 text-dark-ink">Control Panel</h2>
 
           {!status ? (
+            /* Phase 0: No cluster yet */
             <button
               onClick={() => setShowCostConfirm(true)}
               disabled={starting}
@@ -297,10 +342,11 @@ export default function ExerciseView() {
             </button>
           ) : (
             <>
+              {/* Phase 1: Cluster provisioning */}
               {isCreating && (
                 <div className="mb-6">
                   <p className="text-yellow mb-3 font-medium">
-                    Creating cluster... This may take 5–10 minutes
+                    Provisioning cluster... This may take 5–10 minutes
                   </p>
                   <div className="w-full bg-light-grey rounded-full h-3 overflow-hidden">
                     <div className="bg-light-teal h-3 rounded-full w-1/2 animate-pulse"></div>
@@ -309,7 +355,39 @@ export default function ExerciseView() {
                 </div>
               )}
 
-              {isReady && (
+              {/* Phase 2: Cluster ready, chaos not yet injected */}
+              {isReady && !chaosInjected && !chaosInProgress && (
+                <div className="mb-6">
+                  <div className="p-4 bg-green-900/30 border border-green-500/50 rounded-lg mb-4">
+                    <p className="text-green-300 font-medium">
+                      Cluster is ready. Now inject the chaos scenario to create the problematic conditions.
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleInjectChaos}
+                    disabled={injecting}
+                    className="px-6 py-3 bg-light-poppy hover:bg-light-poppy/80 text-white font-bold rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-lg"
+                  >
+                    {injecting ? 'Injecting...' : '💥 Break It'}
+                  </button>
+                </div>
+              )}
+
+              {/* Phase 2b: Chaos injection in progress */}
+              {isReady && chaosInProgress && (
+                <div className="mb-6">
+                  <p className="text-yellow mb-3 font-medium">
+                    Injecting chaos... Creating broken index and loading 500K log documents
+                  </p>
+                  <div className="w-full bg-light-grey rounded-full h-3 overflow-hidden">
+                    <div className="bg-light-poppy h-3 rounded-full w-2/3 animate-pulse"></div>
+                  </div>
+                  <p className="text-ink text-sm mt-2">This takes a few minutes. Checking status every 10 seconds...</p>
+                </div>
+              )}
+
+              {/* Phase 3: Chaos active — validate and solve */}
+              {isReady && chaosInjected && (
                 <div className="flex flex-wrap gap-3 mb-6">
                   <button
                     onClick={handleValidate}
@@ -346,6 +424,19 @@ export default function ExerciseView() {
                   <p className="text-ink whitespace-pre-line">{hint}</p>
                 </div>
               )}
+
+              {/* Reset always available when cluster exists */}
+              {isReady && !chaosInjected && !chaosInProgress && (
+                <div className="mt-4">
+                  <button
+                    onClick={handleReset}
+                    disabled={resetting}
+                    className="px-4 py-2 border-2 border-light-poppy text-light-poppy rounded-lg font-medium hover:bg-light-poppy/10 transition-colors disabled:opacity-50 text-sm"
+                  >
+                    {resetting ? 'Stopping...' : 'Delete Cluster'}
+                  </button>
+                </div>
+              )}
             </>
           )}
         </section>
@@ -358,8 +449,9 @@ export default function ExerciseView() {
             <p className="text-ink">Loading instructions...</p>
           ) : (
             <div className="prose prose-slate max-w-none">
+              <div className="text-ink">
               <ReactMarkdown
-                className="text-ink"
+                rehypePlugins={[rehypeRaw]}
                 components={{
                   h1: ({node, ...props}) => <h1 className="text-3xl font-bold text-dark-ink mt-8 mb-4" {...props} />,
                   h2: ({node, ...props}) => <h2 className="text-2xl font-bold text-dark-ink mt-6 mb-3" {...props} />,
@@ -368,19 +460,24 @@ export default function ExerciseView() {
                   ul: ({node, ...props}) => <ul className="list-disc pl-6 mb-4 text-ink space-y-2" {...props} />,
                   ol: ({node, ...props}) => <ol className="list-decimal pl-6 mb-4 text-ink space-y-2" {...props} />,
                   li: ({node, ...props}) => <li className="text-ink leading-relaxed" {...props} />,
-                  code: ({node, className, children, ...props}) => {
-                    const isInline = !className
-                    return isInline ? (
-                      <code className="bg-light-grey px-2 py-1 rounded text-dark-ink font-mono text-sm border border-developer-blue" {...props}>
+                  pre: ({node, children, ...props}) => (
+                    <InsidePreContext.Provider value={true}>
+                      <pre className="bg-slate-900 border border-slate-700 rounded-lg p-4 mb-4 overflow-x-auto font-mono text-sm text-slate-100 whitespace-pre" {...props}>
                         {children}
-                      </code>
-                    ) : (
-                      <code className="block bg-light-grey p-4 rounded text-dark-ink font-mono text-sm border border-developer-blue overflow-x-auto" {...props}>
+                      </pre>
+                    </InsidePreContext.Provider>
+                  ),
+                  code: ({node, className, children, ...props}) => {
+                    const inPre = useContext(InsidePreContext)
+                    if (inPre) {
+                      return <code {...props}>{children}</code>
+                    }
+                    return (
+                      <code className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-800 font-mono text-sm border border-slate-300" {...props}>
                         {children}
                       </code>
                     )
                   },
-                  pre: ({node, ...props}) => <pre className="mb-4" {...props} />,
                   a: ({node, ...props}) => <a className="text-elastic-blue hover:text-light-teal underline" {...props} />,
                   strong: ({node, ...props}) => <strong className="font-bold text-dark-ink" {...props} />,
                   blockquote: ({node, ...props}) => <blockquote className="border-l-4 border-light-teal pl-4 italic text-ink my-4" {...props} />,
@@ -392,6 +489,7 @@ export default function ExerciseView() {
               >
                 {instructions}
               </ReactMarkdown>
+              </div>
             </div>
           )}
         </section>

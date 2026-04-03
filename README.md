@@ -1,44 +1,39 @@
 # Elastic Chaos Engineering Training Platform
 
-Hands-on chaos engineering exercises for Elastic customer architects. Learn to diagnose and fix real Elasticsearch operational issues by working with live clusters.
+Hands-on chaos engineering exercises for Elastic customer architects. Diagnose and fix real Elasticsearch operational issues on live Elastic Cloud clusters — no mocked data, no sandboxes, just real broken clusters.
 
 ## TL;DR
 
 ```bash
-# Clone, setup, and run in 3 commands:
 git clone <repo-url> && cd chaos-training-platform
 make setup
 make run
 ```
 
-The browser opens automatically. Enter your Elastic Cloud API key when prompted.
+The browser opens automatically at http://localhost:3000. Enter your Elastic Cloud API key when prompted.
 
-## Overview
+## How It Works
 
-This platform provides interactive exercises that teach you how to:
-- Identify and resolve shard allocation bottlenecks
-- Fix ILM policy misconfigurations
-- Diagnose master node contention
-- Optimize cluster performance
-- Apply Elasticsearch operational best practices
+Each exercise follows a two-phase flow:
 
-Each exercise:
-1. Creates a real Elastic Cloud cluster
-2. Applies a specific misconfiguration
-3. Guides you through diagnosis and fixing
-4. Validates your solution
-5. Auto-cleans up after completion
+1. **Start Exercise** — provisions a real Elastic Cloud cluster (~5-10 min). Cluster credentials appear immediately.
+2. **💥 Break It** — injects the chaos scenario: creates problematic indices, floods the cluster with millions of documents using parallel bulk workers, and starts a continuous background write load (simulating a Rally track) so the problem is visible in real time.
+3. **Diagnose & Fix** — use Kibana Dev Tools or the ES API to investigate and fix the misconfiguration.
+4. **Validate Solution** — automated checks confirm your fix is correct.
+5. **Cleanup** — cluster deleted automatically or on demand.
+
+The background write load continues throughout the exercise so you can observe improvements as you apply fixes — just like a real production environment under load.
 
 ## Prerequisites
 
 - **Python 3.10+** and **Node.js 18+**
-- **Elastic Cloud account** (sign up at [cloud.elastic.co](https://cloud.elastic.co))
-- **$10-20 budget** for exercises (clusters auto-delete after 4 hours)
+- **Elastic Cloud account** with API key ([cloud.elastic.co](https://cloud.elastic.co))
+- **$5-15 budget** per exercise (clusters auto-delete after 4 hours)
 - Basic Elasticsearch knowledge
 
 ## Quick Start
 
-### 1. Clone and Setup
+### 1. Setup
 
 ```bash
 git clone <repo-url>
@@ -46,77 +41,81 @@ cd chaos-training-platform
 make setup
 ```
 
-### 2. Run the Platform
+### 2. Run
 
 ```bash
 make run
 ```
 
-That's it! This single command:
-- ✅ Starts the backend (port 8000)
-- ✅ Starts the frontend (port 3000)
-- ✅ Opens your browser automatically
-- ✅ Shows you all the URLs
+This starts the backend (port 8000) and frontend (port 3000) and opens your browser.
 
-### 3. Configure API Key (First Time)
+### 3. Configure API Key (first time)
 
-1. The browser will open automatically to http://localhost:3000
-2. Click "Get Started" - you'll see the setup page
-3. Get your API key from: https://cloud.elastic.co/deployment-features/keys
-4. Paste it into the form and click "Save Configuration"
-5. The app verifies and securely stores your key locally
+1. Visit http://localhost:3000 → click **Get Started**
+2. Get your API key from: https://cloud.elastic.co/deployment-features/keys
+3. Paste it in and click **Save Configuration**
 
-**Note**: Your API key is stored in `~/.chaos-platform/state.db` and never sent to third parties.
+Your key is stored in `~/.chaos-platform/state.db` and never leaves your machine.
 
-### 4. Start First Exercise
+### 4. Run an Exercise
 
 1. Browse the exercise catalog
-2. Choose "Single-Shard Hotspot" (beginner)
-3. Click "Start Exercise"
-4. Wait 5-10 minutes for cluster creation ☕
-5. Use Kibana Dev Tools to diagnose and fix the issue
-6. Click "Validate Solution" to check your work
-7. Get progressive hints if you're stuck
+2. Pick an exercise (start with **The Overloaded Log Node** — beginner)
+3. Click **Start Exercise** — cluster provisions in the background (~5-10 min)
+4. When ready, click **💥 Break It** — chaos injection starts (5M docs + continuous load)
+5. Use the Kibana URL shown to connect to Dev Tools
+6. Diagnose the issue, apply your fix
+7. Click **Validate Solution** — get instant feedback
+8. Use progressive hints if stuck
 
-### 5. Stop the Platform
+### 5. Stop
 
 ```bash
-# Press Ctrl+C in the terminal
-# Or run:
+# Ctrl+C in the terminal, or:
 make stop
 ```
 
 ## Available Exercises
 
-### 1. The Unbalanced Cluster (Beginner) ✅
-**Duration**: 30 minutes
-**Status**: Ready to play
+### 1. The Overloaded Log Node ✅ — Beginner (30 min)
 
-Your e-commerce cluster is slow despite having multiple nodes. One node is maxed out while others sit idle. Can you figure out why?
+A high-volume logging cluster ingesting from 15 microservices. One node is pinned at 100% CPU with a backed-up write queue. The other two nodes sit idle. The cluster is green. Something about the index configuration is causing all write traffic to funnel through a single node.
 
-### 2. The Growing Cluster State (Intermediate) 🚧
-**Duration**: 45 minutes
-**Status**: Coming soon
+**What you'll learn:** Shard strategy for write-heavy workloads, the `num_shards = hot_nodes / 2` formula, `total_shards_per_node` constraint, `_reindex` as the migration path.
 
-Your logging cluster is creating hundreds of tiny indices. Cluster state is growing rapidly and operations are slowing down.
+---
 
-### 3. The Overworked Coordinator (Advanced) 🚧
-**Duration**: 60 minutes
-**Status**: Coming soon
+### 2. The Index Explosion ✅ — Intermediate (45 min)
 
-Your cluster is experiencing slow operations and high pending task counts. Something is overwhelming a critical component.
+An ILM-managed logging cluster is creating a new index every hour instead of rolling over on size or document count. After 48 hours you have 500+ indices. Cluster state is ballooning, master node overhead is climbing, and operations across the cluster are slowing down.
 
-### 4. The Memory Mystery (Advanced) 🚧
-**Duration**: 60 minutes
-**Status**: Coming soon
+**What you'll learn:** ILM policy design (max_size + max_docs conditions), rollover trigger mechanics, how cluster state size affects master node performance.
 
-Your vector search application is experiencing severe performance degradation. Response times are increasing and queries are timing out.
+---
 
-### 5. The Unpredictable Performance (Advanced) 🚧
-**Duration**: 75 minutes
-**Status**: Coming soon
+### 3. The Master Under Siege ✅ — Advanced (60 min)
 
-Your multi-tenant cluster has inconsistent performance. Some tenants experience slowdowns at seemingly random times.
+A cluster under heavy write load is also experiencing a storm of index creates and deletes. Pending cluster tasks are queuing faster than the master can process them. Bulk operations are rejecting, searches are timing out, and `_cat/pending_tasks` is growing unbounded.
+
+**What you'll learn:** Master node contention, cluster state write serialization, index churn pathology, how to detect and stop metadata storms.
+
+---
+
+### 4. The Vector Search Meltdown ✅ — Advanced (60 min)
+
+A vector search application was performing well at 10k documents. Now at 1M+ dense-vector embeddings the kNN queries are timing out, field data circuit breakers are tripping, and heap pressure is climbing. Nodes are near OOM.
+
+**What you'll learn:** Dense vector memory requirements, HNSW graph sizing, circuit breaker configuration, heap vs off-heap memory for vector search.
+
+---
+
+### 5. The Noisy Neighbor ✅ — Advanced (75 min)
+
+A multi-tenant logging cluster hosts three tenants — A, B, and C. Tenant A is a firehose. Tenants B and C are getting inconsistent indexing and search performance despite being on the same hardware. The problem disappears when Tenant A is idle.
+
+**What you'll learn:** Index-level resource isolation, `routing.allocation.total_shards_per_node`, index priority, shard allocation filtering for multi-tenant clusters.
+
+---
 
 ## Architecture
 
@@ -129,6 +128,11 @@ Your multi-tenant cluster has inconsistent performance. Some tenants experience 
 ┌──────────▼──────────┐
 │  Python Backend     │  Port 8000
 │  (FastAPI)          │
+│                     │
+│  ┌───────────────┐  │
+│  │ Background    │  │  ← Continuous write load
+│  │ Log Writers   │  │    (per-cluster, async workers)
+│  └───────────────┘  │
 └──────────┬──────────┘
            │
     ┌──────┴──────┐
@@ -140,102 +144,112 @@ Your multi-tenant cluster has inconsistent performance. Some tenants experience 
 └─────────┘  └─────────┘
 ```
 
-## Development
+**Backend** (`backend/`): FastAPI + Python 3.10+
+- `core/cluster_manager.py` — Elastic Cloud v1 API (create/delete/status)
+- `core/exercise_engine.py` — Two-phase exercise orchestration
+- `core/data_generator.py` — Faker + bulk indexing (logs, user events, vectors)
+- `core/continuous_writer.py` — Sustained background write load per cluster
+- `core/validator.py` — Automated solution validation checks
+- `exercises/ex0[1-5]_*.py` — One file per exercise
+- `utils/state.py` — SQLite persistence (clusters, progress, attempts)
 
-### Backend Only
-```bash
-cd backend
-source venv/bin/activate
-make start-dev
-```
-
-### Frontend Only
-```bash
-cd frontend
-npm run dev
-```
-
-### Run Tests
-```bash
-make test
-```
-
-### Code Quality
-```bash
-cd backend
-make lint        # Check code style
-make format      # Auto-format code
-make type-check  # Run mypy
-```
+**Frontend** (`frontend/`): React 19 + TypeScript + Tailwind CSS
+- Exercise catalog, two-phase control panel, live cluster status
+- ReactMarkdown for exercise instructions (with `<details>` hint blocks)
+- Progress polling during cluster provisioning and chaos injection
 
 ## Project Structure
 
 ```
 chaos-training-platform/
-├── backend/              # Python FastAPI backend
+├── backend/
 │   ├── chaos_platform/
-│   │   ├── api/         # REST endpoints
-│   │   ├── core/        # Business logic
-│   │   ├── exercises/   # Exercise implementations
-│   │   ├── models/      # Pydantic models
-│   │   └── utils/       # Utilities
-│   └── tests/
+│   │   ├── api/
+│   │   │   ├── main.py           # FastAPI app, CORS, lifespan
+│   │   │   ├── exercises.py      # Exercise endpoints (start, setup, validate, status)
+│   │   │   └── clusters.py       # Cluster endpoints
+│   │   ├── core/
+│   │   │   ├── cluster_manager.py    # EC API client
+│   │   │   ├── exercise_engine.py    # Orchestration
+│   │   │   ├── data_generator.py     # Bulk data generation
+│   │   │   ├── continuous_writer.py  # Background write load
+│   │   │   └── validator.py          # Solution validation
+│   │   ├── exercises/
+│   │   │   ├── ex01_shard_hotspot.py
+│   │   │   ├── ex02_ilm_explosion.py
+│   │   │   ├── ex03_master_contention.py
+│   │   │   ├── ex04_page_cache_starvation.py
+│   │   │   └── ex05_noisy_neighbor.py
+│   │   ├── models/
+│   │   └── utils/
+│   │       └── state.py              # SQLite state manager
+│   └── pyproject.toml
 │
-├── frontend/            # React TypeScript frontend
+├── frontend/
 │   └── src/
-│       ├── pages/       # Page components
-│       ├── components/  # Reusable components
-│       ├── api/         # Backend API client
-│       └── types/       # TypeScript types
+│       ├── pages/
+│       │   ├── ExerciseView.tsx      # Two-phase control panel
+│       │   ├── ExerciseList.tsx
+│       │   ├── Home.tsx
+│       │   └── Setup.tsx
+│       ├── components/
+│       ├── api/client.ts
+│       └── types/index.ts
 │
-├── docs/                # Documentation
-├── scripts/             # Setup and utility scripts
-└── .env                 # Configuration (create from .env.example)
+├── docs/
+│   └── exercises/                    # Per-exercise reference docs
+│
+├── Makefile
+└── README.md
 ```
 
-## Cost Control & Safety
+## Cost Control
 
-- **Pre-creation cost estimate** shown before cluster creation
-- **4-hour timeout**: Clusters auto-delete after 4 hours
-- **Manual cleanup**: Use "Delete Cluster" button in UI
-- **Emergency cleanup**: See `scripts/cleanup-orphaned-clusters.py`
-- **Cost tracking**: View estimated costs in UI
+- **Pre-creation cost estimate** shown before cluster starts
+- **3-node clusters, 8 GB/node** — optimized for cost ($2-4/hr per exercise)
+- **4-hour auto-timeout** — clusters self-destruct
+- **Manual cleanup** — "Delete Cluster" button in UI
+- **Emergency cleanup** — `scripts/cleanup-orphaned-clusters.py`
+
+All clusters are tagged `chaos-training` and use the `aws-us-east-2` region by default.
+
+## Development
+
+```bash
+# Backend only
+cd backend && source venv/bin/activate && uvicorn chaos_platform.api.main:app --reload
+
+# Frontend only
+cd frontend && npm run dev
+
+# Lint / format / type-check
+cd backend && make lint && make format && make type-check
+```
 
 ## Troubleshooting
 
-### Backend won't start
+**Backend won't start**
 ```bash
-cd backend
-source venv/bin/activate
-pip install -e .
+cd backend && source venv/bin/activate && pip install -e .
 ```
 
-### Frontend won't start
+**Frontend won't start**
 ```bash
-cd frontend
-rm -rf node_modules
-npm install
+cd frontend && rm -rf node_modules && npm install
 ```
 
-### Can't connect to backend
-- Check backend is running: http://localhost:8000/api/health
-- Check no other service is using port 8000
-- Restart: `make stop && make start`
-
-### Cluster creation fails
-- Verify Elastic Cloud API key is valid (test at https://cloud.elastic.co)
-- Check Elastic Cloud org has sufficient quota
+**Cluster creation fails**
+- Verify API key is valid at https://cloud.elastic.co
+- Check your org has quota for 3-node deployments in `aws-us-east-2`
 - Check Elastic Cloud status: https://status.elastic.co
-- Try deleting and re-entering your API key via "Setup" page
 
-### Need to change API key
-1. Visit http://localhost:3000/setup
-2. Or reset via API: `curl -X DELETE http://localhost:8000/api/settings/reset`
-3. Enter new API key
+**Need to change API key**
+- Visit http://localhost:3000/setup
+- Or: `curl -X DELETE http://localhost:8000/api/settings/reset`
 
 ## Contributing
 
-This is an internal Elastic tool. For issues or feature requests, contact the Elastic Tools team.
+Internal Elastic tool. Issues and PRs welcome from the team.
 
 ## License
 

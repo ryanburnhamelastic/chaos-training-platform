@@ -55,7 +55,8 @@ class StateManager:
                 cloud_region TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 deleted_at TIMESTAMP,
-                status TEXT CHECK(status IN ('creating', 'ready', 'deleting', 'deleted')),
+                status TEXT CHECK(status IN ('creating', 'ready', 'deleting', 'deleted', 'failed')),
+                setup_status TEXT DEFAULT 'pending',
                 es_url TEXT,
                 kibana_url TEXT,
                 username TEXT,
@@ -95,7 +96,55 @@ class StateManager:
         """)
 
         self.conn.commit()
+
+        # Migrate clusters table if it's missing the 'failed' status
+        self._migrate_clusters_table(cursor)
+
         logger.info("state_db_initialized", db_path=str(self.db_path))
+
+    def _migrate_clusters_table(self, cursor):
+        """Migrate clusters table schema as needed."""
+        cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='clusters'")
+        row = cursor.fetchone()
+        if not row:
+            return
+        schema_sql = row[0]
+
+        needs_failed = "'failed'" not in schema_sql
+        needs_setup_status = "setup_status" not in schema_sql
+
+        if needs_failed or needs_setup_status:
+            logger.info("migrating_clusters_table", needs_failed=needs_failed, needs_setup_status=needs_setup_status)
+            cursor.executescript("""
+                ALTER TABLE clusters RENAME TO clusters_old;
+                CREATE TABLE clusters (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    exercise_id TEXT NOT NULL,
+                    deployment_id TEXT UNIQUE,
+                    cloud_region TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    deleted_at TIMESTAMP,
+                    status TEXT CHECK(status IN ('creating', 'ready', 'deleting', 'deleted', 'failed')),
+                    setup_status TEXT DEFAULT 'pending',
+                    es_url TEXT,
+                    kibana_url TEXT,
+                    username TEXT,
+                    password TEXT,
+                    hourly_rate REAL,
+                    estimated_cost REAL,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id)
+                );
+                INSERT INTO clusters (id, session_id, exercise_id, deployment_id, cloud_region,
+                    created_at, deleted_at, status, es_url, kibana_url, username, password,
+                    hourly_rate, estimated_cost)
+                SELECT id, session_id, exercise_id, deployment_id, cloud_region,
+                    created_at, deleted_at, status, es_url, kibana_url, username, password,
+                    hourly_rate, estimated_cost
+                FROM clusters_old;
+                DROP TABLE clusters_old;
+            """)
+            self.conn.commit()
 
     # ===== Settings Operations =====
 
@@ -164,7 +213,7 @@ class StateManager:
         self,
         cluster_id: str,
         exercise_id: str,
-        deployment_id: str,
+        deployment_id: Optional[str],
         region: str,
         hourly_rate: float,
         estimated_cost: float,
@@ -192,6 +241,7 @@ class StateManager:
         self,
         cluster_id: str,
         status: str,
+        deployment_id: Optional[str] = None,
         es_url: Optional[str] = None,
         kibana_url: Optional[str] = None,
         username: Optional[str] = None,
@@ -203,6 +253,9 @@ class StateManager:
         updates = ["status = ?"]
         params = [status]
 
+        if deployment_id is not None:
+            updates.append("deployment_id = ?")
+            params.append(deployment_id)
         if es_url:
             updates.append("es_url = ?")
             params.append(es_url)
@@ -233,12 +286,12 @@ class StateManager:
         return dict(row) if row else None
 
     def get_cluster_by_exercise(self, exercise_id: str) -> Optional[Dict[str, Any]]:
-        """Get active cluster for an exercise."""
+        """Get active (non-failed, non-deleted) cluster for an exercise."""
         cursor = self.conn.cursor()
         cursor.execute(
             """
             SELECT * FROM clusters
-            WHERE exercise_id = ? AND deleted_at IS NULL
+            WHERE exercise_id = ? AND deleted_at IS NULL AND status != 'failed'
             ORDER BY created_at DESC LIMIT 1
             """,
             (exercise_id,),
@@ -271,6 +324,16 @@ class StateManager:
         )
         self.conn.commit()
         logger.info("cluster_marked_deleted", cluster_id=cluster_id)
+
+    def update_cluster_setup_status(self, cluster_id: str, setup_status: str) -> None:
+        """Update cluster setup_status (pending | setting_up | ready | failed)."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            "UPDATE clusters SET setup_status = ? WHERE id = ?",
+            (setup_status, cluster_id),
+        )
+        self.conn.commit()
+        logger.info("cluster_setup_status_updated", cluster_id=cluster_id, setup_status=setup_status)
 
     # ===== Exercise Progress Operations =====
 

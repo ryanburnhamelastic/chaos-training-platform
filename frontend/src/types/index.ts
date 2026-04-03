@@ -46,7 +46,8 @@ export interface Cluster {
   deployment_id: string
   exercise_id: string
   region: string
-  status: 'creating' | 'ready' | 'deleting' | 'deleted'
+  status: 'creating' | 'ready' | 'deleting' | 'deleted' | 'failed'
+  setup_status?: 'pending' | 'setting_up' | 'ready' | 'failed'
   es_url?: string
   kibana_url?: string
   username?: string

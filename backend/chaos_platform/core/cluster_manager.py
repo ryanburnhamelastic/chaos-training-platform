@@ -14,8 +14,8 @@ class DeploymentConfig(BaseModel):
     """Configuration for creating an Elastic Cloud deployment."""
 
     name: str
-    version: str = "8.17.0"
-    region: str = "us-east-1"
+    version: str = "9.3.2"
+    region: str = "aws-us-east-2"
     hot_tier_size_mb: int = 4096  # 4GB RAM
     hot_tier_nodes: int = 2
     zone_count: int = 1
@@ -92,53 +92,129 @@ class ElasticCloudManager:
             size_mb=config.hot_tier_size_mb,
         )
 
-        # Build deployment request
+        # size.value is per-zone memory. For > 1 node/zone, multiply accordingly.
+        nodes_per_zone = max(1, config.hot_tier_nodes // config.zone_count)
+        size_per_zone = config.hot_tier_size_mb * nodes_per_zone
+
+        version = config.version
+
+        # Exact payload shape from Cloud Console for aws-cpu-optimized-faster-warm-arm.
+        # All topology elements must be present; disabled tiers use size: 0.
         deployment_request = {
             "name": config.name,
+            "settings": {
+                "autoscaling_enabled": False,
+                "solution_type": "observability",
+            },
+            "metadata": {"system_owned": False},
             "resources": {
                 "elasticsearch": [
                     {
-                        "region": config.region,
                         "ref_id": "main-elasticsearch",
+                        "region": config.region,
                         "plan": {
+                            "deployment_template": {
+                                "id": "aws-cpu-optimized-faster-warm-arm",
+                            },
+                            "elasticsearch": {
+                                "version": version,
+                                "enabled_built_in_plugins": [],
+                            },
                             "cluster_topology": [
                                 {
                                     "id": "hot_content",
-                                    "node_type": {
-                                        "data": True,
-                                        "ingest": True,
-                                        "master": True,
-                                    },
+                                    "node_roles": [
+                                        "master", "ingest", "transform",
+                                        "data_hot", "remote_cluster_client", "data_content",
+                                    ],
                                     "zone_count": config.zone_count,
-                                    "elasticsearch": {
-                                        "node_attributes": {"data": "hot"}
-                                    },
-                                    "size": {
-                                        "resource": "memory",
-                                        "value": config.hot_tier_size_mb,
-                                    },
-                                    "instance_configuration_id": "aws.data.highio.i3",
-                                }
+                                    "elasticsearch": {"node_attributes": {"data": "hot"}},
+                                    "instance_configuration_id": "aws.es.datahot.c8gd",
+                                    "size": {"value": size_per_zone, "resource": "memory"},
+                                },
+                                {
+                                    "id": "warm",
+                                    "node_roles": ["data_warm", "remote_cluster_client"],
+                                    "zone_count": 2,
+                                    "elasticsearch": {"node_attributes": {"data": "warm"}},
+                                    "instance_configuration_id": "aws.es.datawarm.i3en",
+                                    "size": {"value": 0, "resource": "memory"},
+                                },
+                                {
+                                    "id": "cold",
+                                    "node_roles": ["data_cold", "remote_cluster_client"],
+                                    "zone_count": 1,
+                                    "elasticsearch": {"node_attributes": {"data": "cold"}},
+                                    "instance_configuration_id": "aws.es.datacold.i3en",
+                                    "size": {"value": 0, "resource": "memory"},
+                                },
+                                {
+                                    "id": "frozen",
+                                    "node_roles": ["data_frozen"],
+                                    "zone_count": 1,
+                                    "elasticsearch": {"node_attributes": {"data": "frozen"}},
+                                    "instance_configuration_id": "aws.es.datafrozen.i3en",
+                                    "size": {"value": 0, "resource": "memory"},
+                                },
+                                {
+                                    "id": "master",
+                                    "node_roles": ["master", "remote_cluster_client"],
+                                    "zone_count": 3,
+                                    "instance_configuration_id": "aws.es.master.c8gd",
+                                    "size": {"value": 0, "resource": "memory"},
+                                },
+                                {
+                                    "id": "coordinating",
+                                    "node_roles": ["ingest", "remote_cluster_client"],
+                                    "zone_count": 2,
+                                    "instance_configuration_id": "aws.es.coordinating.m6gd",
+                                    "size": {"value": 0, "resource": "memory"},
+                                },
+                                {
+                                    "id": "ml",
+                                    "node_roles": ["ml", "remote_cluster_client"],
+                                    "zone_count": 1,
+                                    "instance_configuration_id": "aws.es.ml.c5d",
+                                    "autoscaling_tier_override": True,
+                                    "autoscaling_min": {"value": 0, "resource": "memory"},
+                                    "autoscaling_max": {"value": 65536, "resource": "memory"},
+                                },
                             ],
-                            "elasticsearch": {"version": config.version},
                         },
+                        "settings": {"dedicated_masters_threshold": 6},  # require masters only at ≥6 data nodes
                     }
                 ],
                 "kibana": [
                     {
-                        "elasticsearch_cluster_ref_id": "main-elasticsearch",
+                        "ref_id": "main-kibana",
                         "region": config.region,
+                        "elasticsearch_cluster_ref_id": "main-elasticsearch",
                         "plan": {
+                            "kibana": {"version": version},
                             "cluster_topology": [
                                 {
-                                    "size": {
-                                        "resource": "memory",
-                                        "value": 1024,
-                                    },
+                                    "instance_configuration_id": "aws.kibana.c8gd",
+                                    "size": {"value": 1024, "resource": "memory"},
                                     "zone_count": 1,
                                 }
                             ],
-                            "kibana": {"version": config.version},
+                        },
+                    }
+                ],
+                "integrations_server": [
+                    {
+                        "ref_id": "main-integrations_server",
+                        "region": config.region,
+                        "elasticsearch_cluster_ref_id": "main-elasticsearch",
+                        "plan": {
+                            "integrations_server": {"version": version},
+                            "cluster_topology": [
+                                {
+                                    "instance_configuration_id": "aws.integrationsserver.c8gd",
+                                    "size": {"value": 1024, "resource": "memory"},
+                                    "zone_count": 1,
+                                }
+                            ],
                         },
                     }
                 ],
@@ -149,18 +225,45 @@ class ElasticCloudManager:
         response = await self.client.post(
             "/api/v1/deployments", json=deployment_request
         )
+        if not response.is_success:
+            body = response.text
+            logger.error(
+                "deployment_api_error",
+                status=response.status_code,
+                body=body,
+            )
+            raise ValueError(f"EC API {response.status_code}: {body}")
         response.raise_for_status()
 
         deployment_data = response.json()
         deployment_id = deployment_data["id"]
 
-        logger.info("deployment_created", deployment_id=deployment_id)
+        # Extract elastic user password from create response — only returned at creation time.
+        # NOTE: The CREATE response returns resources as a LIST with {kind, credentials, ...}.
+        #       The GET response returns resources as a DICT keyed by type. Different schemas.
+        init_password = None
+        for resource in deployment_data.get("resources", []):
+            if isinstance(resource, dict) and resource.get("kind") == "elasticsearch":
+                creds = resource.get("credentials", {})
+                if creds and creds.get("password"):
+                    init_password = creds["password"]
+                    break
+
+        logger.info("deployment_created", deployment_id=deployment_id, has_password=bool(init_password))
 
         # Wait for deployment to be ready
         await self._wait_for_deployment_ready(deployment_id)
 
-        # Get credentials
-        credentials = await self.get_cluster_credentials(deployment_id)
+        # Get cluster URLs (no password reset needed — we have the password from create)
+        es_url, kibana_url = await self._get_cluster_urls(deployment_id)
+
+        credentials = ClusterCredentials(
+            deployment_id=deployment_id,
+            elasticsearch_url=es_url,
+            kibana_url=kibana_url,
+            username="elastic",
+            password=init_password or "",
+        )
 
         return {
             "deployment_id": deployment_id,
@@ -208,19 +311,13 @@ class ElasticCloudManager:
             f"Deployment {deployment_id} not ready after {max_wait_minutes} minutes"
         )
 
-    async def get_cluster_credentials(
-        self, deployment_id: str
-    ) -> ClusterCredentials:
+    async def _get_cluster_urls(self, deployment_id: str) -> tuple:
         """
-        Get cluster connection credentials.
-
-        Args:
-            deployment_id: Deployment ID
+        Get ES and Kibana service URLs from deployment info.
 
         Returns:
-            Cluster credentials with URLs and password
+            (elasticsearch_url, kibana_url) as full https:// URLs
         """
-        # Get deployment info
         response = await self.client.get(f"/api/v1/deployments/{deployment_id}")
         response.raise_for_status()
 
@@ -228,29 +325,26 @@ class ElasticCloudManager:
         es_resource = data["resources"]["elasticsearch"][0]
         kibana_resource = data["resources"]["kibana"][0]
 
-        # Extract URLs
-        es_url = es_resource["info"]["metadata"]["endpoint"]
-        kibana_url = kibana_resource["info"]["metadata"]["endpoint"]
-
-        # Get credentials from deployment metadata
-        # Note: Password is only available during creation via specific API call
-        # For simplicity, we'll use the elastic user with a reset password
-        username = "elastic"
-
-        # Reset elastic user password to get new credentials
-        response = await self.client.post(
-            f"/api/v1/deployments/{deployment_id}/_reset-password"
+        # service_url is the full https:// URL in 9.x; endpoint is the hostname in older format
+        es_info = es_resource.get("info", {})
+        es_url = (
+            es_info.get("metadata", {}).get("service_url")
+            or es_info.get("metadata", {}).get("endpoint", "")
         )
-        response.raise_for_status()
-        password = response.json()["password"]
-
-        return ClusterCredentials(
-            deployment_id=deployment_id,
-            elasticsearch_url=f"https://{es_url}",
-            kibana_url=f"https://{kibana_url}",
-            username=username,
-            password=password,
+        kibana_info = kibana_resource.get("info", {})
+        kibana_url = (
+            kibana_info.get("metadata", {}).get("service_url")
+            or kibana_info.get("metadata", {}).get("endpoint", "")
         )
+
+        # Ensure URLs have https:// prefix
+        if es_url and not es_url.startswith("http"):
+            es_url = f"https://{es_url}"
+        if kibana_url and not kibana_url.startswith("http"):
+            kibana_url = f"https://{kibana_url}"
+
+        logger.info("extracted_urls", es_url=es_url, kibana_url=kibana_url)
+        return es_url, kibana_url
 
     async def delete_deployment(self, deployment_id: str) -> None:
         """

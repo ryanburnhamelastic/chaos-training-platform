@@ -1,5 +1,31 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, Component, ReactNode } from 'react'
+
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
+  constructor(props: { children: ReactNode }) {
+    super(props)
+    this.state = { error: null }
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { error: error.message }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen bg-developer-blue flex items-center justify-center p-8">
+          <div className="bg-white rounded-xl p-8 max-w-2xl w-full">
+            <h2 className="text-2xl font-bold text-dark-ink mb-4">Something went wrong</h2>
+            <pre className="bg-light-grey p-4 rounded text-sm text-dark-ink overflow-auto">{this.state.error}</pre>
+            <button onClick={() => window.location.href = '/exercises'} className="btn-primary mt-4">
+              Back to Exercises
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 import Home from './pages/Home'
 import { Setup } from './pages/Setup'
 import ExerciseList from './pages/ExerciseList'
@@ -58,7 +84,9 @@ function App() {
           path="/exercises/:exerciseId"
           element={
             <ProtectedRoute>
-              <ExerciseView />
+              <ErrorBoundary>
+                <ExerciseView />
+              </ErrorBoundary>
             </ProtectedRoute>
           }
         />

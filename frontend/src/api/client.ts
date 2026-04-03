@@ -1,6 +1,6 @@
 import { Exercise, ExerciseStatus, ValidationResult, Cluster } from '../types'
 
-const baseURL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+const baseURL = ''
 
 // Fetch helper with error handling
 async function fetchJSON<T>(
@@ -48,6 +48,12 @@ export const api = {
     })
   },
 
+  async setupExercise(exerciseId: string): Promise<{ status: string; cluster_id: string; message: string }> {
+    return fetchJSON(`/api/exercises/${exerciseId}/setup`, {
+      method: 'POST',
+    })
+  },
+
   async getExerciseStatus(exerciseId: string): Promise<ExerciseStatus> {
     return fetchJSON(`/api/exercises/${exerciseId}/status`)
   },
@@ -68,7 +74,7 @@ export const api = {
     })
   },
 
-  async getInstructions(exerciseId: string): Promise<{ markdown: string }> {
+  async getInstructions(exerciseId: string): Promise<{ instructions: string }> {
     return fetchJSON(`/api/exercises/${exerciseId}/instructions`)
   },
 

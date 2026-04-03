@@ -4,6 +4,7 @@ from elasticsearch import Elasticsearch, helpers
 from faker import Faker
 from datetime import datetime, timezone
 import random
+import asyncio
 from typing import Optional
 import structlog
 from tqdm import tqdm
@@ -64,24 +65,26 @@ class ChaosDataGenerator:
                     "_source": self._generate_user_event(),
                 }
 
-        try:
-            # Use Elasticsearch helpers.bulk for efficient indexing
-            for success, info in helpers.streaming_bulk(
-                self.es,
-                generate_actions(),
-                chunk_size=batch_size,
-                raise_on_error=False,
-            ):
-                if success:
-                    total_indexed += 1
-                    if progress:
-                        progress.update(1)
-                else:
-                    logger.error("indexing_failed", info=info)
+        def _do_bulk():
+            nonlocal total_indexed
+            try:
+                for success, info in helpers.streaming_bulk(
+                    self.es,
+                    generate_actions(),
+                    chunk_size=batch_size,
+                    raise_on_error=False,
+                ):
+                    if success:
+                        total_indexed += 1
+                        if progress:
+                            progress.update(1)
+                    else:
+                        logger.error("indexing_failed", info=info)
+            finally:
+                if progress:
+                    progress.close()
 
-        finally:
-            if progress:
-                progress.close()
+        await asyncio.to_thread(_do_bulk)
 
         logger.info(
             "user_events_generated",
@@ -164,23 +167,26 @@ class ChaosDataGenerator:
                     "_source": self._generate_log_entry(),
                 }
 
-        try:
-            for success, info in helpers.streaming_bulk(
-                self.es,
-                generate_actions(),
-                chunk_size=batch_size,
-                raise_on_error=False,
-            ):
-                if success:
-                    total_indexed += 1
-                    if progress:
-                        progress.update(1)
-                else:
-                    logger.error("indexing_failed", info=info)
+        def _do_bulk():
+            nonlocal total_indexed
+            try:
+                for success, info in helpers.streaming_bulk(
+                    self.es,
+                    generate_actions(),
+                    chunk_size=batch_size,
+                    raise_on_error=False,
+                ):
+                    if success:
+                        total_indexed += 1
+                        if progress:
+                            progress.update(1)
+                    else:
+                        logger.error("indexing_failed", info=info)
+            finally:
+                if progress:
+                    progress.close()
 
-        finally:
-            if progress:
-                progress.close()
+        await asyncio.to_thread(_do_bulk)
 
         logger.info(
             "logs_generated",
@@ -251,6 +257,86 @@ class ChaosDataGenerator:
                 "duration": random.randint(10, 1000) * 1000000,  # nanoseconds
             },
         }
+
+    async def generate_vectors(
+        self,
+        index: str,
+        count: int,
+        dims: int = 768,
+        rate_per_second: int = 500,
+        show_progress: bool = True,
+    ) -> int:
+        """
+        Generate product documents containing random dense-vector embeddings.
+
+        Each document includes a `dims`-dimensional float vector in the
+        `embedding` field, suitable for HNSW kNN search benchmarking.
+
+        Args:
+            index: Index name (must have a dense_vector mapping for 'embedding')
+            count: Number of documents to generate
+            dims: Vector dimensionality (default 768 for sentence-transformer size)
+            rate_per_second: Target indexing rate (keep low — vectors are large)
+            show_progress: Show progress bar
+
+        Returns:
+            Number of documents indexed
+        """
+        logger.info(
+            "generating_vectors",
+            index=index,
+            count=count,
+            dims=dims,
+            rate_per_second=rate_per_second,
+        )
+
+        categories = [
+            "Electronics", "Clothing", "Home & Garden",
+            "Sports", "Books", "Toys", "Beauty", "Automotive",
+        ]
+        batch_size = min(100, rate_per_second)  # small batches — each doc is ~12 KB
+        total_indexed = 0
+
+        progress = tqdm(total=count, desc="Indexing vectors", unit="docs") if show_progress else None
+
+        def generate_actions():
+            for _ in range(count):
+                yield {
+                    "_index": index,
+                    "_source": {
+                        "@timestamp": datetime.now(timezone.utc).isoformat(),
+                        "product_id": f"prod_{random.randint(1, 1_000_000)}",
+                        "name": f"Product {random.randint(1, 100_000)}",
+                        "description": "A product description for vector similarity search.",
+                        "category": random.choice(categories),
+                        "price": round(random.uniform(5.0, 999.99), 2),
+                        "embedding": [random.uniform(-1.0, 1.0) for _ in range(dims)],
+                    },
+                }
+
+        def _do_bulk():
+            nonlocal total_indexed
+            try:
+                for success, info in helpers.streaming_bulk(
+                    self.es,
+                    generate_actions(),
+                    chunk_size=batch_size,
+                    raise_on_error=False,
+                ):
+                    if success:
+                        total_indexed += 1
+                        if progress:
+                            progress.update(1)
+                    else:
+                        logger.error("vector_indexing_failed", info=info)
+            finally:
+                if progress:
+                    progress.close()
+
+        await asyncio.to_thread(_do_bulk)
+
+        logger.info("vectors_generated", index=index, total_indexed=total_indexed)
+        return total_indexed
 
     def create_index_with_settings(
         self,
